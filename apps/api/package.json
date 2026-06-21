@@ -1,0 +1,29 @@
+{
+  "name": "@map/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Migration Assurance Platform — HTTP API (Express; swappable SQLite/Postgres metadata store).",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "worker": "node worker.js",
+    "seed": "node seed.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@map/shared": "*",
+    "@map/verification-engine": "*",
+    "express": "^4.21.2"
+  },
+  "optionalDependencies": {
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.2.17"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

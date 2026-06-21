@@ -1,0 +1,137 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    margin: 0;
+  }
+  /* Visible keyboard focus everywhere (quality floor). */
+  :focus-visible {
+    outline: 2px solid theme('colors.brand.DEFAULT');
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  table {
+    border-collapse: collapse;
+  }
+}
+
+@layer components {
+  /* Eyebrow: uppercase, tracked, the structural label device used throughout. */
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-eyebrow text-slate-400;
+  }
+
+  .card {
+    @apply rounded-xl border border-line bg-white shadow-card;
+  }
+
+  /* Buttons -------------------------------------------------------------- */
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2
+      text-sm font-medium transition-colors disabled:cursor-not-allowed
+      disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-brand text-white hover:bg-brand-hover;
+  }
+  .btn-secondary {
+    @apply btn border border-line bg-white text-ink hover:bg-slate-50;
+  }
+  .btn-ghost {
+    @apply btn text-slate-600 hover:bg-slate-100;
+  }
+
+  /* Inputs --------------------------------------------------------------- */
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-ink;
+  }
+  .hint {
+    @apply mt-1 text-xs text-slate-500;
+  }
+  .input,
+  .select {
+    @apply w-full rounded-lg border border-line bg-white px-3 py-2 text-sm
+      text-ink placeholder:text-slate-400 focus:border-brand
+      focus:outline-none focus:ring-2 focus:ring-brand/20;
+  }
+  .input-mono {
+    @apply input font-mono;
+  }
+
+  /* The "evidence ledger" — the signature surface. Monospaced key/value rows
+     for run IDs, hashes, paths: the audit-grade material of the product. */
+  .ledger {
+    @apply divide-y divide-line overflow-hidden rounded-lg border border-line bg-slate-50/60;
+  }
+  .ledger-row {
+    @apply grid grid-cols-[150px_1fr] gap-3 px-4 py-2.5 text-sm;
+  }
+  .ledger-key {
+    @apply text-[11px] font-semibold uppercase tracking-eyebrow text-slate-400 pt-0.5;
+  }
+  .ledger-val {
+    @apply break-all font-mono text-[13px] text-ink;
+  }
+
+  /* Stat tile ------------------------------------------------------------ */
+  .stat {
+    @apply rounded-lg border border-line bg-white px-4 py-3;
+  }
+  .stat-num {
+    @apply font-mono text-2xl font-semibold tabular-nums text-ink;
+  }
+  .stat-label {
+    @apply mt-0.5 text-xs font-medium text-slate-500;
+  }
+
+  /* Verdict badge -------------------------------------------------------- */
+  .verdict {
+    @apply inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1
+      text-xs font-bold uppercase tracking-wide;
+  }
+  .verdict-pass  { @apply border-emerald-200 bg-emerald-50 text-emerald-700; }
+  .verdict-warn  { @apply border-amber-200 bg-amber-50 text-amber-700; }
+  .verdict-fail  { @apply border-red-200 bg-red-50 text-red-700; }
+  .verdict-error { @apply border-slate-300 bg-slate-100 text-slate-600; }
+  .verdict-pending { @apply border-slate-200 bg-white text-slate-500; }
+
+  /* Severity pill -------------------------------------------------------- */
+  .sev {
+    @apply inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide;
+  }
+  .sev-critical { @apply bg-red-100 text-red-800; }
+  .sev-high     { @apply bg-orange-100 text-orange-800; }
+  .sev-medium   { @apply bg-amber-100 text-amber-800; }
+  .sev-low      { @apply bg-sky-100 text-sky-800; }
+  .sev-cosmetic { @apply bg-slate-100 text-slate-600; }
+
+  /* Status chip ---------------------------------------------------------- */
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-2.5 py-0.5 text-xs font-medium text-slate-600;
+  }
+
+  /* Data table ----------------------------------------------------------- */
+  .tbl {
+    @apply w-full text-left text-sm;
+  }
+  .tbl thead th {
+    @apply border-b border-line px-4 py-2.5 text-[11px] font-semibold uppercase tracking-eyebrow text-slate-400;
+  }
+  .tbl tbody td {
+    @apply border-b border-line px-4 py-3 align-top text-ink;
+  }
+  .tbl tbody tr:hover {
+    @apply bg-slate-50;
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@map/shared",
+  "version": "0.1.0",
+  "description": "Shared constants and contracts for the Migration Assurance Platform (verdicts, severities, connection types, finding shapes).",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": ["index.js"],
+  "license": "UNLICENSED",
+  "private": true
+}

@@ -1,0 +1,6 @@
+{
+  "host": "dbc-xxxxxxxx-xxxx.cloud.databricks.com",
+  "path": "/sql/1.0/warehouses/abcdef1234567890",
+  "token": "REPLACE_ME",
+  "lowerCaseColumns": true
+}

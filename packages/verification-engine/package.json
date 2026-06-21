@@ -1,0 +1,49 @@
+{
+  "name": "@map/verification-engine",
+  "version": "0.3.0",
+  "description": "Deterministic row-level reconciliation engine (packaged). Proves a migrated target table matches its source via row-count + aggregate reconciliation, keyed full-row hashing with deterministic sampling, tolerance compares for approximate numerics, content hashing for large objects, a deterministic diagnosis taxonomy, and a constant-memory streaming merge-join. No language model is ever in the verdict path.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./report": "./src/report.js"
+  },
+  "bin": {
+    "reconcile": "bin/reconcile.js",
+    "verify-evidence": "bin/verify-evidence.js"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "bin",
+    "examples",
+    "LIVE_TESTING.md"
+  ],
+  "scripts": {
+    "reconcile": "node bin/reconcile.js",
+    "reconcile:streaming": "node bin/reconcile.js --source examples/source.csv --target examples/target_broken.csv --key id --types examples/types.json --streaming",
+    "test": "node --test",
+    "test:standalone": "node --test test/public-api-surface.test.js test/import-isolation.test.js test/standalone-cli.test.js",
+    "drivers": "node ../../scripts/install-drivers.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "comment:drivers": "Every live warehouse driver is an OPTIONAL dependency, lazily imported only when you actually reconcile against that engine — so a plain install, the file path, and the whole test suite never pull a native build. driverProfiles is the single source of truth for which package (and any system prereqs) each warehouse needs; scripts/install-drivers.mjs reads it. Install on demand, e.g. `npm run drivers oracle` (or `npm run drivers all`). snowflake-sdk is also declared in optionalDependencies so live Snowflake works out of the box; the rest are install-yourself to avoid forcing native builds.",
+  "driverProfiles": {
+    "snowflake": { "type": "snowflake", "packages": ["snowflake-sdk@^3.0.0"] },
+    "databricks": { "type": "databricks", "packages": ["@databricks/sql@^1.16.0"] },
+    "oracle": { "type": "oracle", "packages": ["oracledb@^7.0.0"], "system": "Oracle Instant Client (unless using a thin-mode-capable setup)" },
+    "sqlserver": { "type": "sqlserver", "packages": ["mssql@^12.5.5"], "aliases": ["mssql"] },
+    "db2": { "type": "db2", "packages": ["ibm_db@^4.0.1"], "system": "Db2 client libraries (z/OS reached via a Db2 Connect gateway)" },
+    "odbc": { "type": "odbc", "packages": ["odbc@^2.5.0"], "system": "unixODBC driver manager + a vendor ODBC driver (Sybase, Teradata, Informix, Netezza, Vertica, HANA, …)" },
+    "postgres": { "type": "postgres", "packages": ["pg@^8.11.0", "pg-cursor@^2.10.0"], "aliases": ["redshift"] },
+    "bigquery": { "type": "bigquery", "packages": ["@google-cloud/bigquery@^7.0.0"] },
+    "lakehouse": { "type": "lakehouse", "packages": ["trino-client@^0.2.0"], "aliases": ["iceberg", "delta"] }
+  },
+  "optionalDependencies": {
+    "snowflake-sdk": "^1.9.0"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}

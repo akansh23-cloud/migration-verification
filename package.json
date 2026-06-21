@@ -1,0 +1,25 @@
+{
+  "name": "migration-assurance-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prove your migration before you cut over — deterministic source-vs-target verification with audit-grade evidence.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "test": "npm run test --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "seed": "npm run seed -w @map/api",
+    "start:api": "npm run start -w @map/api",
+    "worker": "npm run worker -w @map/api",
+    "reconcile": "node packages/verification-engine/bin/reconcile.js",
+    "verify-evidence": "node packages/verification-engine/bin/verify-evidence.js",
+    "drivers": "node scripts/install-drivers.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

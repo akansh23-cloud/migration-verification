@@ -1,0 +1,10 @@
+{
+  "account": "xy12345.ap-south-1",
+  "username": "RECON_SVC",
+  "password": "REPLACE_ME",
+  "warehouse": "RECON_WH",
+  "database": "ANALYTICS",
+  "schema": "PUBLIC",
+  "role": "RECON_ROLE",
+  "lowerCaseColumns": true
+}

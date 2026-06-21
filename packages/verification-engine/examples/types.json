@@ -1,0 +1,8 @@
+{
+  "id": "NUMBER(10)",
+  "source_system": "VARCHAR(20)",
+  "received_at": "TIMESTAMP_NTZ",
+  "amount": "NUMBER(12,2)",
+  "score": "FLOAT",
+  "payload": "VARCHAR(16777216)"
+}
