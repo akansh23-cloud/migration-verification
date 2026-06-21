@@ -1,0 +1,32 @@
+{
+  "name": "@map/pipeline-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Dependency-light SDK + CLI to trigger Migration Assurance Platform verifications from CI and orchestrators (Airflow, dbt, Databricks Workflows), await the deterministic verdict, fetch/verify the signed evidence, and gate a pipeline on a policy. It is a thin HTTP client over the MAP API — it does NOT fork or re-implement the verification engine; the verdict, counts, hashes, and evidence are read authoritatively from the server, and offline verification reuses the engine's own public signature-verification surface.",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./policy": "./src/policy.js"
+  },
+  "bin": {
+    "map-verify": "bin/map-verify.js"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "bin",
+    "examples"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "comment:deps": "The trigger/await/gate/fetch core needs only Node's global fetch (Node >=18) — zero external dependencies, so a CI container installs nothing extra. @map/verification-engine is an OPTIONAL dependency, lazily imported only for `--verify-offline` (zero-trust local signature verification reusing the engine's F1 public surface); the SDK is fully usable without it.",
+  "optionalDependencies": {
+    "@map/verification-engine": "*"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED"
+}

@@ -94,3 +94,26 @@ export function signEvidenceHash(evidenceHash, opts = {}) {
     ...(opts.engineVersion ? { engineVersion: opts.engineVersion } : {}),
   };
 }
+
+// Sign an ARBITRARY message string with the SAME Ed25519 keyset used for
+// evidence (F2). Returns the detached signature + the keyId/publicKey a recipient
+// needs to verify it against the published keyset (GET /api/signing-key). Used by
+// the outbound event bus to sign webhook payloads; it never touches a hash,
+// count, verdict, or evidence object.
+export function signMessage(message) {
+  if (typeof message !== 'string') throw new Error('signMessage requires a string message.');
+  const { privateKey, publicKeyB64, keyId } = loadOrCreateKeyPair();
+  const signature = crypto.sign(null, Buffer.from(message, 'utf8'), privateKey).toString('base64');
+  return { alg: SIGNATURE_ALG, keyId, publicKey: publicKeyB64, signature };
+}
+
+// Verify a detached Ed25519 signature over `message` with a base64 SPKI public
+// key (what a recipient does with the keyset's publicKey for the stamped keyId).
+export function verifyMessageSignature(message, signatureB64, publicKeyB64) {
+  try {
+    const pub = crypto.createPublicKey({ key: Buffer.from(publicKeyB64, 'base64'), format: 'der', type: 'spki' });
+    return crypto.verify(null, Buffer.from(message, 'utf8'), pub, Buffer.from(signatureB64, 'base64'));
+  } catch {
+    return false;
+  }
+}

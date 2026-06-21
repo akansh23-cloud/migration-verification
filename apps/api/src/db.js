@@ -160,6 +160,86 @@ CREATE TABLE IF NOT EXISTS schedules (
   FOREIGN KEY (table_pair_id) REFERENCES table_pairs(id)
 );
 
+-- ---- outbound event bus + redaction policy --------------------------------
+-- The platform-wide OUTBOUND policy for a workspace. reveal_exemplars is a
+-- portable boolean (0/1) and defaults to ABSENT => masked: raw finding cell data
+-- (expected/actual/key) leaves the platform only when a workspace explicitly
+-- opts in. This single flag governs ALL external surfaces (webhooks now;
+-- notifications/exports later). Toggling it is RBAC-gated + audited.
+CREATE TABLE IF NOT EXISTS workspace_outbound_settings (
+  workspace_id     TEXT PRIMARY KEY,
+  reveal_exemplars INTEGER NOT NULL,
+  updated_at       TEXT NOT NULL,
+  updated_by       TEXT,
+  FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
+);
+
+-- A workspace-scoped webhook subscription. events_json is a JSON array of event
+-- types (or ["*"]) the endpoint wants. enabled is a portable boolean (0/1);
+-- max_attempts caps delivery retries. The url is a destination, never a secret.
+CREATE TABLE IF NOT EXISTS webhook_subscriptions (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL,
+  url           TEXT NOT NULL,
+  events_json   TEXT NOT NULL,
+  enabled       INTEGER NOT NULL,
+  max_attempts  INTEGER NOT NULL,
+  created_by    TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
+);
+
+-- The OUTBOUND EVENT primitive: an immutable, signed event built ONCE per
+-- (run, type). id is DETERMINISTIC (evt_<sha256(runId:type)>) so re-emitting the
+-- same run is idempotent. payload_json is the already-redacted body that left the
+-- platform; signature is Ed25519 over "<signed_ts>.<payload_json>" using the F2
+-- evidence-signing keyset, so a recipient verifies it with the published public
+-- key. reveal_mode records whether exemplars were masked or revealed.
+CREATE TABLE IF NOT EXISTS outbound_events (
+  id              TEXT PRIMARY KEY,
+  workspace_id    TEXT NOT NULL,
+  type            TEXT NOT NULL,
+  run_id          TEXT,
+  table_pair_id   TEXT,
+  verdict         TEXT,
+  reveal_mode     TEXT NOT NULL,
+  payload_json    TEXT NOT NULL,
+  payload_hash    TEXT NOT NULL,
+  signature       TEXT NOT NULL,
+  signature_keyid TEXT NOT NULL,
+  signature_alg   TEXT NOT NULL,
+  signed_ts       TEXT NOT NULL,
+  created_at      TEXT NOT NULL,
+  FOREIGN KEY (workspace_id) REFERENCES workspaces(id)
+);
+
+-- One logical delivery per (event, subscription). idempotency_key is UNIQUE per
+-- workspace, so a re-emit / re-claim can NEVER create a duplicate logical
+-- delivery; retries UPDATE this row (status + attempts + next_attempt_at). The
+-- same idempotency_key is sent to the recipient so it can dedupe too. status:
+-- pending -> delivering -> delivered | failed (retryable) | exhausted.
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL,
+  event_id         TEXT NOT NULL,
+  subscription_id  TEXT NOT NULL,
+  idempotency_key  TEXT NOT NULL,
+  status           TEXT NOT NULL,
+  attempts         INTEGER NOT NULL,
+  max_attempts     INTEGER NOT NULL,
+  next_attempt_at  TEXT,
+  last_status_code INTEGER,
+  last_error       TEXT,
+  delivered_at     TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL,
+  UNIQUE (workspace_id, idempotency_key),
+  FOREIGN KEY (workspace_id) REFERENCES workspaces(id),
+  FOREIGN KEY (event_id) REFERENCES outbound_events(id),
+  FOREIGN KEY (subscription_id) REFERENCES webhook_subscriptions(id)
+);
+
 -- ---- identity + RBAC (additive; the verification path never reads these) ----
 
 -- A human principal. Identified by a stable subject within an identity provider
@@ -233,6 +313,13 @@ CREATE INDEX IF NOT EXISTS idx_profiles_workspace ON connection_profiles(workspa
 CREATE INDEX IF NOT EXISTS idx_schedules_workspace ON schedules(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_schedules_table_pair ON schedules(table_pair_id);
 CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_workspace ON webhook_subscriptions(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_outbound_events_workspace ON outbound_events(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_outbound_events_run ON outbound_events(run_id);
+CREATE INDEX IF NOT EXISTS idx_deliveries_workspace ON webhook_deliveries(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_deliveries_subscription ON webhook_deliveries(subscription_id);
+CREATE INDEX IF NOT EXISTS idx_deliveries_event ON webhook_deliveries(event_id);
+CREATE INDEX IF NOT EXISTS idx_deliveries_due ON webhook_deliveries(status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_idps_org ON identity_providers(organization_id);
 CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id);
 CREATE INDEX IF NOT EXISTS idx_memberships_workspace ON memberships(workspace_id);

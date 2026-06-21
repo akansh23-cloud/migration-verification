@@ -1,14 +1,20 @@
 // connectors/mssql.js
 // A connector for live Microsoft SQL Server / Azure SQL (incl. legacy on-prem
 // instances). Same contract as every other connector —
-//     { query(sqlText) -> AsyncIterable<row>, count(), close() }
+//     { query(sqlText) -> AsyncIterable<row>, count(table, where), close() }
 // `mssql` (which wraps `tedious`) is an OPTIONAL dependency, lazily imported, so
 // the engine and tests stay dependency-free; install it only to reconcile
 // against SQL Server (`npm install mssql`).
 //
-// Rows are pulled with request streaming (request.stream = true) and bridged to
-// an async iterator with a high-water mark that pauses/resumes the request, so
-// the merge-join keeps its constant-memory property on large tables.
+// Rows are fetched NON-STREAMING: each query awaits the full recordset and the
+// connector yields its rows. This deliberately trades the old streaming bridge's
+// constant-memory property for robustness. The event-based bridge (request
+// 'row'/'error'/'done' wired to an async iterator) could leave a promise
+// unsettled if those events arrived in an order it didn't anticipate, which
+// surfaced as an unsettled top-level await that crashed the worker during a live
+// SQL Server certification run. For very large tables prefer partitioning the
+// table pair (or an aggregate pushdown); a clean, deterministic shutdown matters
+// more here than peak memory.
 //
 // DETERMINISM / ORDER (important, SQL-Server-specific):
 //   The engine needs text keys in BINARY/codepoint order. SQL Server orders
@@ -28,39 +34,6 @@
 
 import { makeRowTransform } from './util.js';
 
-// Bridge an EventEmitter Request (stream mode) to a back-pressured async
-// iterator. Pauses the request when the buffer is full; resumes when drained.
-async function* streamRequest(request, sqlText, transform, highWater) {
-  const queue = [];
-  let resolveNext = null;
-  let done = false;
-  let error = null;
-  let paused = false;
-
-  const wake = () => { if (resolveNext) { const f = resolveNext; resolveNext = null; f(); } };
-
-  request.on('row', (row) => {
-    queue.push(transform(row));
-    if (!paused && queue.length >= highWater) { paused = true; try { request.pause(); } catch { /* ignore */ } }
-    wake();
-  });
-  request.on('error', (err) => { error = err; wake(); });
-  request.on('done', () => { done = true; wake(); });
-
-  request.query(sqlText);
-
-  while (true) {
-    if (error) throw error;
-    if (queue.length) {
-      yield queue.shift();
-      if (paused && queue.length < Math.ceil(highWater / 2)) { paused = false; try { request.resume(); } catch { /* ignore */ } }
-      continue;
-    }
-    if (done) return;
-    await new Promise((res) => { resolveNext = res; });
-  }
-}
-
 export async function createMssqlConnector(config = {}) {
   let sql;
   try {
@@ -75,22 +48,40 @@ export async function createMssqlConnector(config = {}) {
   const {
     lowerCaseColumns = true,
     rowTransform = null,
-    fetchHighWater = 5000,
-    ...poolConfig            // { server, database, user, password, port, options:{ encrypt, trustServerCertificate }, ... }
+    options: optionsOverride = {},
+    ...rest                 // { server, database, user, password, port, connectionTimeout, requestTimeout, ... }
   } = config;
 
   const transform = makeRowTransform({ lowerCaseColumns, rowTransform });
+
+  // Safe defaults for on-prem / self-signed instances. Every value stays
+  // overridable: caller top-level keys win over the timeout defaults, and a
+  // caller `options` object is merged over the encrypt/trust defaults.
+  const poolConfig = {
+    connectionTimeout: 15000,
+    requestTimeout: 30000,
+    ...rest,
+    options: {
+      encrypt: false,
+      trustServerCertificate: true,
+      ...optionsOverride,
+    },
+  };
+
   const pool = await new sql.ConnectionPool(poolConfig).connect();
 
   return {
     async *query(sqlText) {
-      const request = pool.request();
-      yield* streamRequest(request, sqlText, transform, fetchHighWater);
+      const result = await pool.request().query(sqlText);
+      const rows = result?.recordset || [];
+      for (const row of rows) yield transform(row);
     },
 
     async count(table, where) {
-      const r = await pool.request().query(`SELECT COUNT(*) AS n FROM ${table}` + (where ? ` WHERE ${where}` : ''));
-      const row = r?.recordset?.[0] || {};
+      const result = await pool.request().query(
+        `SELECT COUNT(*) AS n FROM ${table}` + (where ? ` WHERE ${where}` : '')
+      );
+      const row = result?.recordset?.[0] || {};
       return Number(row.n ?? row.N ?? 0);
     },
 

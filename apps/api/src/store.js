@@ -507,6 +507,165 @@ export function createStore(driver, { workspaceId = DEFAULT_WORKSPACE_ID } = {})
       });
     },
 
+    // ---------- outbound: per-workspace reveal policy ----------
+    // Absent row => masked (the secure default). reveal_exemplars is the single
+    // opt-in that lets raw finding cell data leave the platform on ANY surface.
+    async getOutboundRevealExemplars() {
+      const row = await driver.get('SELECT reveal_exemplars FROM workspace_outbound_settings WHERE workspace_id = ?', [ws]);
+      return !!(row && row.reveal_exemplars);
+    },
+    async getOutboundSettings() {
+      const row = await driver.get('SELECT * FROM workspace_outbound_settings WHERE workspace_id = ?', [ws]);
+      return {
+        workspaceId: ws,
+        revealExemplars: !!(row && row.reveal_exemplars),
+        updatedAt: row?.updated_at ?? null,
+        updatedBy: row?.updated_by ?? null,
+      };
+    },
+    async setOutboundRevealExemplars(reveal, updatedBy = null) {
+      const ts = nowIso();
+      const existing = await driver.get('SELECT workspace_id FROM workspace_outbound_settings WHERE workspace_id = ?', [ws]);
+      if (existing) {
+        await driver.run('UPDATE workspace_outbound_settings SET reveal_exemplars = ?, updated_at = ?, updated_by = ? WHERE workspace_id = ?', [reveal ? 1 : 0, ts, updatedBy, ws]);
+      } else {
+        await driver.run('INSERT INTO workspace_outbound_settings (workspace_id, reveal_exemplars, updated_at, updated_by) VALUES (?,?,?,?)', [ws, reveal ? 1 : 0, ts, updatedBy]);
+      }
+      return this.getOutboundSettings();
+    },
+
+    // ---------- outbound: webhook subscriptions (workspace-scoped) ----------
+    async createSubscription({ url, events = ['*'], enabled = true, maxAttempts = 5, createdBy = null }) {
+      const id = genId('whsub');
+      const ts = nowIso();
+      await driver.run(
+        `INSERT INTO webhook_subscriptions (id, workspace_id, url, events_json, enabled, max_attempts, created_by, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+        [id, ws, String(url), JSON.stringify(events), enabled ? 1 : 0, Math.floor(maxAttempts), createdBy, ts, ts]
+      );
+      return this.getSubscription(id);
+    },
+    async getSubscription(id) {
+      return (await driver.get('SELECT * FROM webhook_subscriptions WHERE id = ? AND workspace_id = ?', [id, ws])) || null;
+    },
+    async listSubscriptions() {
+      return driver.all('SELECT * FROM webhook_subscriptions WHERE workspace_id = ? ORDER BY created_at DESC', [ws]);
+    },
+    async updateSubscription(id, fields = {}) {
+      const existing = await this.getSubscription(id);
+      if (!existing) return null;
+      const sets = [];
+      const params = [];
+      if ('url' in fields) { sets.push('url = ?'); params.push(String(fields.url)); }
+      if ('events' in fields) { sets.push('events_json = ?'); params.push(JSON.stringify(fields.events)); }
+      if ('enabled' in fields) { sets.push('enabled = ?'); params.push(fields.enabled ? 1 : 0); }
+      if ('maxAttempts' in fields) { sets.push('max_attempts = ?'); params.push(Math.floor(fields.maxAttempts)); }
+      sets.push('updated_at = ?'); params.push(nowIso());
+      params.push(id, ws);
+      await driver.run(`UPDATE webhook_subscriptions SET ${sets.join(', ')} WHERE id = ? AND workspace_id = ?`, params);
+      return this.getSubscription(id);
+    },
+    async deleteSubscription(id) {
+      const row = await this.getSubscription(id);
+      if (!row) return null;
+      await driver.run('DELETE FROM webhook_subscriptions WHERE id = ? AND workspace_id = ?', [id, ws]);
+      return row;
+    },
+
+    // ---------- outbound: events (immutable, signed, built once per run+type) ----------
+    async createOutboundEvent({ id, type, runId = null, tablePairId = null, verdict = null, revealMode, payloadJson, payloadHash, signature, signatureKeyId, signatureAlg, signedTs }) {
+      await driver.run(
+        `INSERT INTO outbound_events
+           (id, workspace_id, type, run_id, table_pair_id, verdict, reveal_mode, payload_json, payload_hash, signature, signature_keyid, signature_alg, signed_ts, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, ws, type, runId, tablePairId, verdict, revealMode, payloadJson, payloadHash, signature, signatureKeyId, signatureAlg, signedTs, nowIso()]
+      );
+      return this.getOutboundEvent(id);
+    },
+    async getOutboundEvent(id) {
+      return (await driver.get('SELECT * FROM outbound_events WHERE id = ? AND workspace_id = ?', [id, ws])) || null;
+    },
+
+    // ---------- outbound: deliveries (idempotent, retried) ----------
+    // INSERT-if-absent on the idempotency key, so re-emitting the same event for
+    // the same subscription never creates a duplicate logical delivery.
+    async createWebhookDelivery({ eventId, subscriptionId, idempotencyKey, maxAttempts }) {
+      const existing = await driver.get('SELECT * FROM webhook_deliveries WHERE workspace_id = ? AND idempotency_key = ?', [ws, idempotencyKey]);
+      if (existing) return existing;
+      const id = genId('whdel');
+      const ts = nowIso();
+      await driver.run(
+        `INSERT INTO webhook_deliveries
+           (id, workspace_id, event_id, subscription_id, idempotency_key, status, attempts, max_attempts, next_attempt_at, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, ws, eventId, subscriptionId, idempotencyKey, 'pending', 0, Math.floor(maxAttempts), null, ts, ts]
+      );
+      return this.getDelivery(id);
+    },
+    async getDelivery(id) {
+      return (await driver.get('SELECT * FROM webhook_deliveries WHERE id = ? AND workspace_id = ?', [id, ws])) || null;
+    },
+    async getDeliveryByIdempotencyKey(idempotencyKey) {
+      return (await driver.get('SELECT * FROM webhook_deliveries WHERE workspace_id = ? AND idempotency_key = ?', [ws, idempotencyKey])) || null;
+    },
+    async listDeliveries({ subscriptionId = null, eventId = null, limit = 50, offset = 0 } = {}) {
+      const where = ['workspace_id = ?'];
+      const params = [ws];
+      if (subscriptionId) { where.push('subscription_id = ?'); params.push(subscriptionId); }
+      if (eventId) { where.push('event_id = ?'); params.push(eventId); }
+      const lim = Math.max(1, Math.min(Number(limit) || 50, 200));
+      const off = Math.max(0, Number(offset) || 0);
+      params.push(lim, off);
+      return driver.all(`SELECT * FROM webhook_deliveries WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, params);
+    },
+    async _getDeliveryAnyWorkspace(id) {
+      return (await driver.get('SELECT * FROM webhook_deliveries WHERE id = ?', [id])) || null;
+    },
+    // Atomically claim the oldest DUE delivery across ALL workspaces (GLOBAL like
+    // the run queue): status 'pending', or 'failed' with next_attempt_at <= now.
+    // Moves it to 'delivering' and increments attempts inside the transaction
+    // (guarded by the prior status), so two delivery workers cannot grab the same
+    // row. Returns the claimed row (attempts already incremented) or null. The
+    // HTTP POST happens OUTSIDE this transaction.
+    async claimDueDelivery(now = nowIso()) {
+      const claimedId = await driver.transaction(async (tx) => {
+        const due = await tx.get(
+          `SELECT id, status FROM webhook_deliveries
+            WHERE status = 'pending' OR (status = 'failed' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?)
+            ORDER BY created_at ASC, id ASC LIMIT 1 ${tx.forUpdateSkipLocked}`,
+          [now]
+        );
+        if (!due) return null;
+        const res = await tx.run(
+          "UPDATE webhook_deliveries SET status = 'delivering', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = ?",
+          [nowIso(), due.id, due.status]
+        );
+        return res.changes === 1 ? due.id : null;
+      });
+      return claimedId ? this._getDeliveryAnyWorkspace(claimedId) : null;
+    },
+    async markDeliveryDelivered(id, statusCode = null) {
+      await driver.run(
+        "UPDATE webhook_deliveries SET status = 'delivered', delivered_at = ?, last_status_code = ?, last_error = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?",
+        [nowIso(), statusCode, nowIso(), id, ws]
+      );
+      return this.getDelivery(id);
+    },
+    async markDeliveryRetry(id, { statusCode = null, error = null, nextAttemptAt }) {
+      await driver.run(
+        "UPDATE webhook_deliveries SET status = 'failed', next_attempt_at = ?, last_status_code = ?, last_error = ?, updated_at = ? WHERE id = ? AND workspace_id = ?",
+        [nextAttemptAt, statusCode, error ? String(error).slice(0, 1000) : null, nowIso(), id, ws]
+      );
+      return this.getDelivery(id);
+    },
+    async markDeliveryExhausted(id, { statusCode = null, error = null } = {}) {
+      await driver.run(
+        "UPDATE webhook_deliveries SET status = 'exhausted', next_attempt_at = NULL, last_status_code = ?, last_error = ?, updated_at = ? WHERE id = ? AND workspace_id = ?",
+        [statusCode, error ? String(error).slice(0, 1000) : null, nowIso(), id, ws]
+      );
+      return this.getDelivery(id);
+    },
+
     // ---------- connection profiles (encrypted-at-rest credentials) ----------
     async createConnectionProfile({ name, type, config = {} }) {
       const { publicConfig, secretConfig, secretKeys } = splitSecrets(config);
@@ -964,6 +1123,65 @@ export function publicSchedule(row) {
     lastRunAt: row.last_run_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+// Public projection of a webhook subscription. The url is a destination, not a
+// secret; events is parsed back to an array.
+export function publicSubscription(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    url: row.url,
+    events: parse(row.events_json, []),
+    enabled: !!row.enabled,
+    maxAttempts: row.max_attempts,
+    createdBy: row.created_by ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+// Public projection of a delivery log entry. NEVER includes the payload body (it
+// may carry masked finding data and is large); it surfaces status + retry state
+// + the signature metadata a recipient/operator needs.
+export function publicDelivery(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    eventId: row.event_id,
+    subscriptionId: row.subscription_id,
+    idempotencyKey: row.idempotency_key,
+    status: row.status,
+    attempts: row.attempts,
+    maxAttempts: row.max_attempts,
+    nextAttemptAt: row.next_attempt_at ?? null,
+    lastStatusCode: row.last_status_code ?? null,
+    lastError: row.last_error ?? null,
+    deliveredAt: row.delivered_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+// Public projection of an outbound event (metadata + signature; the payload is
+// included since it is ALREADY the redacted body that left the platform).
+export function publicOutboundEvent(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    type: row.type,
+    runId: row.run_id ?? null,
+    tablePairId: row.table_pair_id ?? null,
+    verdict: row.verdict ?? null,
+    revealMode: row.reveal_mode,
+    payload: parse(row.payload_json, null),
+    payloadHash: row.payload_hash,
+    signature: { alg: row.signature_alg, keyId: row.signature_keyid, signature: row.signature, timestamp: row.signed_ts },
+    createdAt: row.created_at,
   };
 }
 

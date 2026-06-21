@@ -60,6 +60,9 @@ export const PERMISSIONS = Object.freeze([
   // run scheduling (the automation foundation)
   'schedule:read',     // read a table pair's run schedules
   'schedule:manage',   // create / update / enable / disable run schedules
+  // outbound event bus (webhooks + the outbound redaction policy)
+  'subscription:read', // read webhook subscriptions, the delivery log, outbound settings
+  'subscription:manage', // create/update/delete subscriptions; toggle the reveal-exemplars opt-in
   // automation + directory provisioning
   'apikey:manage',     // create / list / revoke scoped API keys
   'scim:manage',       // SCIM 2.0 directory provisioning (users + role groups)
@@ -71,7 +74,7 @@ export const PERMISSIONS = Object.freeze([
 
 const READ_METADATA = [
   'project:read', 'tablePair:read', 'run:read', 'finding:read', 'connectionProfile:read',
-  'control:read', 'schedule:read',
+  'control:read', 'schedule:read', 'subscription:read',
 ];
 
 const ENGINEER_WRITES = [
@@ -110,6 +113,7 @@ const ADMIN = [
   'audit:export',
   'control:manage',
   'compliance:export',
+  'subscription:manage',
   'apikey:manage',
   'scim:manage',
   'member:read',

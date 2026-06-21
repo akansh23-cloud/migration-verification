@@ -38,6 +38,7 @@ import { auditRouter } from './routes/audit.js';
 import { apiKeysRouter } from './routes/apiKeys.js';
 import { controlsRouter } from './routes/controls.js';
 import { schedulesRouter } from './routes/schedules.js';
+import { webhooksRouter } from './routes/webhooks.js';
 import { scimRouter } from './routes/scim.js';
 import { getPublicKeyInfo } from './signing.js';
 import {
@@ -144,6 +145,12 @@ export function createServer(store, options = {}) {
   // enqueue runs onto the SAME worker queue; the deterministic engine is
   // untouched. Mounted after resolveWorkspace so every route reads req.store.
   app.use('/api', schedulesRouter({ guard }));
+
+  // Outbound event bus: webhook subscriptions, the per-workspace reveal-exemplars
+  // opt-in, and the append-only delivery log. Events are emitted by the worker on
+  // terminal runs and signed with the F2 keyset; raw exemplars are masked unless
+  // the workspace opts in.
+  app.use('/api', webhooksRouter({ guard }));
 
   // SCIM 2.0 directory provisioning (users + role groups). Workspace-scoped via
   // req.store; the intended caller is a scim:manage-scoped API key (so a standard

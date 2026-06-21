@@ -1,0 +1,51 @@
+# .github/workflows/verify-migration.yml
+#
+# Gate a deploy on a Migration Assurance Platform (MAP) verification. The job
+# triggers a run, awaits the DETERMINISTIC verdict, and fails the workflow if the
+# verdict violates the policy. The engine runs server-side; this step is a thin
+# client (the `map-verify` CLI from @map/pipeline-sdk) and never computes a
+# verdict itself.
+#
+# Idempotency: the key is `${{ github.run_id }}-${{ github.run_attempt }}`.
+#   - `run_id`      is stable for a given workflow run.
+#   - `run_attempt` increments only when you DELIBERATELY re-run the workflow.
+# So a transient, in-attempt retry of THIS step reuses the same key and replays
+# the existing run (exactly-once), while a deliberate re-run starts a fresh
+# verification. Drop `run_attempt` from the key if you want a re-run to replay
+# the previous verdict instead (within MAP_IDEMPOTENCY_WINDOW_MS on the server).
+
+name: Verify migration before deploy
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # In your own repo, install @map/pipeline-sdk from your registry instead;
+      # inside this monorepo the workspace bin is available after `npm ci`.
+      - run: npm ci
+
+      - name: Verify source vs target
+        env:
+          MAP_API_URL: ${{ vars.MAP_API_URL }}            # e.g. https://map.example.com
+          MAP_API_TOKEN: ${{ secrets.MAP_API_TOKEN }}     # a scoped API key with run:create, run:read, evidence:read
+          MAP_TABLE_PAIR: ${{ vars.MAP_TABLE_PAIR }}      # the migration to verify, e.g. tp_orders
+        run: |
+          npx map-verify \
+            --idempotency-key "gh-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --fail-on fail \
+            --verify-offline
+          # Exit codes are the gate:
+          #   0  verdict satisfies --fail-on (and evidence verified)  -> step succeeds, deploy proceeds
+          #   1  verdict violates the policy, OR evidence failed verification -> step FAILS, deploy blocked
+          #   2  operational error (bad args / auth / network / timeout)      -> step FAILS, no trustworthy answer

@@ -38,6 +38,12 @@ export const AUDIT_ACTIONS = Object.freeze({
   SCHEDULE_ENABLED: 'schedule.enabled',
   SCHEDULE_DISABLED: 'schedule.disabled',
   SCHEDULE_TRIGGERED: 'schedule.triggered',
+  SUBSCRIPTION_CREATED: 'subscription.created',
+  SUBSCRIPTION_UPDATED: 'subscription.updated',
+  SUBSCRIPTION_DELETED: 'subscription.deleted',
+  OUTBOUND_REVEAL_CHANGED: 'outbound.reveal_changed',
+  WEBHOOK_DELIVERED: 'webhook.delivered',
+  WEBHOOK_FAILED: 'webhook.failed',
 });
 
 // Deterministic JSON: sort object keys recursively so the digest is stable

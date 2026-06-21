@@ -250,6 +250,11 @@ deterministic worker executes — there is no separate execution path). Set
 `MAP_SCHEDULER=off` to disable ticking in this process (e.g. when running a
 dedicated scheduler elsewhere). See *Run scheduling & run history* below.
 
+The worker also **drains outbound webhook deliveries** on that loop: every
+`MAP_WEBHOOK_TICK_MS` (default 5s) it POSTs any *due* deliveries (with retries +
+backoff), up to `MAP_WEBHOOK_BATCH` per scan. Set `MAP_WEBHOOKS=off` to disable
+delivery in this process. See *Outbound event bus & redaction* below.
+
 ### Endpoints
 
 ```
@@ -321,6 +326,18 @@ GET   /api/schedules/:id               # read one schedule                      
 PATCH /api/schedules/:id               # enable/disable or change cadence/engine (audited) RBAC: schedule:manage
 GET   /api/table-pairs/:id/runs        # paginated run history (STORED totals,            RBAC: run:read
                                        #   newest-first; ?limit=1-200&offset=0)
+
+# --- outbound event bus (signed webhooks) + outbound redaction policy ---
+GET   /api/outbound/settings           # read the reveal-exemplars opt-in                 RBAC: subscription:read
+PUT   /api/outbound/settings           # set reveal-exemplars (audited)                   RBAC: subscription:manage
+POST  /api/webhooks/subscriptions      # create a webhook subscription (audited)          RBAC: subscription:manage
+GET   /api/webhooks/subscriptions      # list subscriptions                               RBAC: subscription:read
+GET   /api/webhooks/subscriptions/:id  # read one subscription                            RBAC: subscription:read
+PATCH /api/webhooks/subscriptions/:id  # enable/disable/url/events/maxAttempts (audited)  RBAC: subscription:manage
+DELETE /api/webhooks/subscriptions/:id # remove a subscription (audited)                  RBAC: subscription:manage
+GET   /api/webhooks/subscriptions/:id/deliveries  # append-only delivery log for a sub    RBAC: subscription:read
+GET   /api/webhooks/deliveries         # delivery log (?subscriptionId & ?eventId)        RBAC: subscription:read
+GET   /api/webhooks/events/:id         # a signed, redacted event that was emitted        RBAC: subscription:read
 
 # --- SCIM 2.0 directory provisioning (users + role groups; scim:manage) ---
 GET  /api/scim/v2/Users          # list members (filter=userName eq "x", startIndex/count)
@@ -689,6 +706,70 @@ re-derives a number. Reading requires `run:read`.
 
 ---
 
+## Outbound event bus & redaction
+
+A single primitive for everything that leaves the platform: when a run reaches a
+terminal state the worker emits a **signed event** and fans it out to workspace
+webhook **subscriptions** as retried, idempotent **deliveries** — and every
+outbound body first passes through the **outbound redaction** layer, which masks
+raw cell data unless the workspace has explicitly opted in. None of this touches
+the deterministic engine: events only **read** authoritative stored totals.
+
+**Events + signature.** On `run.completed`, `finding.critical` (a completed run
+with a high-severity finding), or `run.failed`, the worker builds the event body
+**once** per (run, type), signs `"<timestamp>.<body>"` with the **F2 Ed25519
+evidence-signing keyset**, and stores it immutably. A recipient verifies it with
+the published public key:
+
+```
+POST <your endpoint>
+  X-MAP-Event: run.completed
+  X-MAP-Delivery-Id / X-MAP-Idempotency-Key: <stable per logical delivery>
+  X-MAP-Timestamp: <ms>
+  X-MAP-Signature: <base64 ed25519>   over  "<X-MAP-Timestamp>.<raw body>"
+  X-MAP-Signature-KeyId / X-MAP-Signature-Alg: <keyId> / ed25519
+# verify: fetch GET /api/signing-key -> keys[keyId], then ed25519.verify
+```
+
+The body carries the run's **authoritative** totals (counts, verdict,
+`evidenceHash`) and the signed-evidence reference by id — never the bundle.
+
+**Outbound redaction (default-safe).** Finding exemplars (`expectedValue` /
+`actualValue`), the row `key`, and the raw `diagnosis` are RAW cell data
+(PII/PCI). By **default** they are masked to a `{ sha256, length }` token (a
+"hashed exemplar": correlatable, not readable). Raw values leave only when a
+workspace opts in — and even then, connection secrets never do (the assembled
+body is also run through `redact.js`, so a secret-named field can never appear).
+This default governs **all** external surfaces (webhooks now; notifications /
+exports later).
+
+```bash
+# opt in to raw exemplars for THIS workspace (owner/admin; audited)
+curl -X PUT .../api/outbound/settings -d '{ "revealExemplars": true }'
+
+# subscribe an endpoint (owner/admin; audited)
+curl -X POST .../api/webhooks/subscriptions \
+  -d '{ "url":"https://hooks.example.com/map", "events":["run.completed","finding.critical"] }'
+# events: ["*"] for all; maxAttempts 1-10 (default 5)
+```
+
+**Delivery + retries + idempotency.** Each (event, subscription) becomes one
+logical delivery with a **UNIQUE idempotency key**, so re-emitting a run (or a
+retry) can never create a duplicate logical delivery — the same key is sent to
+the recipient so it can dedupe too. Failed deliveries retry with exponential
+backoff (1 min → capped 1 h) until `maxAttempts`, then go `exhausted`; the
+delivery row tracks status + attempts, and each terminal outcome
+(`webhook.delivered` / `webhook.failed`) is on the immutable audit chain. The
+worker drains deliveries on its own loop (or run a dedicated process via
+`runDeliveryWorker`). Inspect them at `GET /api/webhooks/subscriptions/:id/deliveries`.
+
+Subscription management and the reveal opt-in are **owner/admin** only
+(`subscription:manage`); reading subscriptions, the delivery log, and emitted
+events needs `subscription:read`. (Note: outbound URLs are not SSRF-filtered —
+front them with an allowlist/egress proxy in production.)
+
+---
+
 ## Run the frontend
 
 ```bash
@@ -962,6 +1043,19 @@ npm test          # runs every workspace's tests
   201) and **audited**, the history endpoint returns stored totals to any
   `run:read` role, and an **end-to-end** fire goes through the same worker and is
   recorded.
+* **Outbound event bus + redaction** (9 tests): exemplars are **masked** to a
+  hashed token by default and pass through raw **only** after the per-workspace
+  opt-in, while a secret-named field is **always** stripped (even when revealing).
+  A terminal run emits a **signed** event (Ed25519 over `"<ts>.<body>"`) a
+  recipient **verifies** with the published key — and a **tampered** body fails
+  verification. **Emission is idempotent** (deterministic event ids; re-emit adds
+  no event/delivery), and a **retried delivery is idempotent** (failure → backoff
+  → success updates ONE row with the SAME idempotency key, no duplicate logical
+  delivery); delivery **exhausts** after `maxAttempts` and is audited. Over HTTP,
+  subscription management + the reveal opt-in are **RBAC-gated** to owner/admin
+  (an engineer/viewer is 403) and **audited**, read is open to `subscription:read`,
+  and an **end-to-end** run emits a signed, masked webhook the captured recipient
+  verifies and the delivery log records.
 
 `npm run build` builds the web app; `npm run dev` starts API + web together.
 

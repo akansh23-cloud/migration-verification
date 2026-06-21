@@ -14,6 +14,7 @@
 // *when* and *where* the engine runs has changed.
 
 import { executeRun as defaultExecuteRun } from './runner.js';
+import { emitRunEvents as defaultEmitRunEvents } from './events.js';
 
 /**
  * Claim the oldest pending run and execute it.
@@ -22,7 +23,7 @@ import { executeRun as defaultExecuteRun } from './runner.js';
  * @param {Function} [opts.executeRun]    injectable for tests; defaults to runner.executeRun
  * @returns {Promise<object|null>} the finished run row, or null if the queue is empty.
  */
-export async function processNextRun(store, { executeRun = defaultExecuteRun } = {}) {
+export async function processNextRun(store, { executeRun = defaultExecuteRun, emitEvents = defaultEmitRunEvents } = {}) {
   // The pending queue is GLOBAL across tenants — one worker drains every
   // workspace. claimNextRun is intentionally unscoped and returns the run row
   // (which carries its workspace_id); we then scope all per-run work to that
@@ -36,14 +37,24 @@ export async function processNextRun(store, { executeRun = defaultExecuteRun } =
     return scoped.failRun(run.id, `Table pair not found: ${run.table_pair_id}`);
   }
 
+  let finished;
   try {
     // executeRun persists completed/failed + findings itself and does not throw
     // for engine/data errors. This try/catch is defense-in-depth so a surprise
     // throw can never leave the run stuck in 'running'.
-    return await executeRun(scoped, run, tablePair, run.engine ? { engine: run.engine } : {});
+    finished = await executeRun(scoped, run, tablePair, run.engine ? { engine: run.engine } : {});
   } catch (e) {
-    return scoped.failRun(run.id, 'Worker error: ' + (e?.message || String(e)));
+    finished = await scoped.failRun(run.id, 'Worker error: ' + (e?.message || String(e)));
   }
+
+  // Emit outbound events for the terminal run (best-effort + idempotent). This
+  // only READS authoritative totals and fans out to subscriptions; it can never
+  // alter the run, its counts, hash, verdict, or evidence. A failure here must
+  // not change the run's outcome, so it is swallowed.
+  if (emitEvents) {
+    try { await emitEvents(scoped, finished); } catch (e) { console.error('[worker] event emit error:', e?.message || e); }
+  }
+  return finished;
 }
 
 const sleep = (ms, signal) =>

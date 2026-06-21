@@ -12,6 +12,7 @@ import { openDb } from './src/db.js';
 import { createStore } from './src/store.js';
 import { runWorker } from './src/worker.js';
 import { processDueSchedules } from './src/scheduler.js';
+import { processDueDeliveries } from './src/events.js';
 import { DB_CONFIG, ARTIFACTS_ROOT } from './src/config.js';
 
 const POLL_MS = Number(process.env.MAP_WORKER_POLL_MS || 1000);
@@ -22,6 +23,12 @@ const STALE_AFTER_MS = Number(process.env.MAP_WORKER_STALE_AFTER_MS || 15 * 60 *
 // disables it; MAP_SCHEDULER_TICK_MS throttles how often a tick actually scans.
 const SCHEDULER_ENABLED = (process.env.MAP_SCHEDULER || 'on').toLowerCase() !== 'off';
 const SCHEDULER_TICK_MS = Number(process.env.MAP_SCHEDULER_TICK_MS || 30 * 1000);
+// The webhook delivery drainer also rides the worker loop: it POSTs DUE
+// deliveries (outside any DB transaction) with retries. MAP_WEBHOOKS=off disables
+// it; MAP_WEBHOOK_TICK_MS throttles scans; MAP_WEBHOOK_BATCH caps per scan.
+const WEBHOOKS_ENABLED = (process.env.MAP_WEBHOOKS || 'on').toLowerCase() !== 'off';
+const WEBHOOK_TICK_MS = Number(process.env.MAP_WEBHOOK_TICK_MS || 5 * 1000);
+const WEBHOOK_BATCH = Number(process.env.MAP_WEBHOOK_BATCH || 20);
 
 const driver = await openDb(DB_CONFIG);
 const store = createStore(driver);
@@ -40,24 +47,35 @@ console.log(`  artifacts   ${ARTIFACTS_ROOT}/runs/<runId>/`);
 console.log(`  polling     every ${POLL_MS}ms for pending runs`);
 console.log(`  recovery    re-queues runs stuck in 'running' > ${STALE_AFTER_MS}ms`);
 console.log(`  scheduler   ${SCHEDULER_ENABLED ? `enqueues due schedules (scan every ${SCHEDULER_TICK_MS}ms)` : 'disabled (MAP_SCHEDULER=off)'}`);
+console.log(`  webhooks    ${WEBHOOKS_ENABLED ? `delivers due events (scan every ${WEBHOOK_TICK_MS}ms, batch ${WEBHOOK_BATCH})` : 'disabled (MAP_WEBHOOKS=off)'}`);
 
-// Tick the scheduler on the worker's own loop (throttled), so a scheduler claim
-// and a run claim are never in flight together on a single connection. A tick
-// only ENQUEUES due runs; the worker then drains them deterministically.
-let lastTick = 0;
-const tickScheduler = async () => {
+// Tick the scheduler + the webhook delivery drainer on the worker's own loop
+// (throttled), so a scheduler/delivery DB claim is never in flight together with
+// a run claim on a single connection. Scheduler ticks ENQUEUE due runs; the
+// delivery drainer POSTs due webhooks (the HTTP POST happens outside any
+// transaction). Both only run when their throttle window has elapsed.
+let lastSchedTick = 0;
+let lastHookTick = 0;
+const tick = async () => {
   const now = Date.now();
-  if (now - lastTick < SCHEDULER_TICK_MS) return;
-  lastTick = now;
-  const fired = await processDueSchedules(store, { now: new Date().toISOString() });
-  if (fired.length) console.log(`  ⏰ enqueued ${fired.length} scheduled run${fired.length === 1 ? '' : 's'}`);
+  if (SCHEDULER_ENABLED && now - lastSchedTick >= SCHEDULER_TICK_MS) {
+    lastSchedTick = now;
+    const fired = await processDueSchedules(store, { now: new Date().toISOString() });
+    if (fired.length) console.log(`  ⏰ enqueued ${fired.length} scheduled run${fired.length === 1 ? '' : 's'}`);
+  }
+  if (WEBHOOKS_ENABLED && Date.now() - lastHookTick >= WEBHOOK_TICK_MS) {
+    lastHookTick = Date.now();
+    const sent = await processDueDeliveries(store, { now: new Date().toISOString(), max: WEBHOOK_BATCH });
+    const delivered = sent.filter((s) => s.status === 'delivered').length;
+    if (sent.length) console.log(`  ↗ webhook deliveries: ${delivered}/${sent.length} delivered`);
+  }
 };
 
 await runWorker(store, {
   intervalMs: POLL_MS,
   staleAfterMs: STALE_AFTER_MS,
   signal: controller.signal,
-  beforeClaim: SCHEDULER_ENABLED ? tickScheduler : undefined,
+  beforeClaim: SCHEDULER_ENABLED || WEBHOOKS_ENABLED ? tick : undefined,
   onProcessed: (run) =>
     console.log(`  ✓ ${run.id} → ${run.status}${run.verdict ? ` (${run.verdict})` : ''}`),
   onRecovered: (n) =>
